@@ -1,0 +1,111 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:14-alpine
+    container_name: mswd_postgres
+    environment:
+      POSTGRES_USER: mswd_user
+      POSTGRES_PASSWORD: mswd_password
+      POSTGRES_DB: mswd_laguna
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - mswd_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mswd_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: mswd_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - mswd_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: mswd_backend
+    environment:
+      DATABASE_URL: postgresql+asyncpg://mswd_user:mswd_password@postgres:5432/mswd_laguna
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - backend_uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - mswd_network
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # AI Chatbot Service
+  chatbot:
+    build:
+      context: ./ai-chatbot
+      dockerfile: Dockerfile
+    container_name: mswd_chatbot
+    environment:
+      REDIS_URL: redis://redis:6379/1
+      BACKEND_API_URL: http://backend:8000/api/v1
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./ai-chatbot:/app
+    depends_on:
+      - redis
+      - backend
+    networks:
+      - mswd_network
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload
+
+  # Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: mswd_frontend
+    environment:
+      VITE_API_URL: http://localhost:8000/api/v1
+      VITE_CHATBOT_URL: http://localhost:8001
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+      - chatbot
+    networks:
+      - mswd_network
+    command: npm run dev
+
+volumes:
+  postgres_data:
+  redis_data:
+  backend_uploads:
+
+networks:
+  mswd_network:
+    driver: bridge
